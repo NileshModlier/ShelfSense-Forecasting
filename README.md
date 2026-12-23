@@ -1,80 +1,91 @@
 # ShelfSense Forecasting
 
-ShelfSense turns item-store sales into a 7-day unit forecast and a suggested store order. It sits beside the RetailPulse lakehouse: RetailPulse publishes what sold, and ShelfSense decides what to expect next week.
+**A Python forecasting package that turns item-store daily sales in the Walmart M5 layout into a leak-free feature table, a global LightGBM model and per-series AutoETS models scored on three 28-day folds, and a weekly 7-day forecast with a safety-stock reorder suggestion**
 
-**Status: M1–M4 complete, packaged for review.** The library builds the long sales fact, a leak-free feature table, LightGBM and AutoETS, and the weekly reorder. The Databricks bundle deploys the empty `shelfsense` schema. The manual champion gate stays closed.
+> **Evidence boundary.** Written on 29 November 2026 from `ShelfSense_Forecasting.zip` (repository status "M1–M4 complete, packaged for review"). Everything that ran here ran **locally in plain Python**: the 57 unit tests, lint, the demo, and an end-to-end run on **synthetic data in the M5 file layout**. The real M5 files aren't in the repository, so **there is no WAPE on Walmart data**. The Databricks bundle deploys **one empty schema** and nothing has run on a workspace. Several technologies in the brief aren't in the code: **StatsForecast** (AutoETS is hand-written), **`applyInPandas`** and Spark (none), **Unity Catalog feature tables** (the features are a CSV), and **MLflow 3 logged models** (MLflow logs metrics and files, and the registered "versions" point at a JSON file).
 
-## Portfolio
+---
 
-| Document | What it is |
+## Evidence tags used in every document
+
+| Tag | Meaning |
 | --- | --- |
-| [Portfolio summary](docs/portfolio-summary.md) | One page for a reviewer |
-| [Architecture](docs/architecture.md) | Boundary, modules, and what deploy creates |
-| [ML card](docs/ml-card.md) | Models, data, metrics, caveats |
-| [Business case](docs/business-case.md) | Why the order is units, buffer, and service level |
-| [Forecasting guide](docs/forecasting-guide.md) | Leakage, backtest, champion, monitor, reorder |
-| [Demo script](docs/demo-script.md) | A ten-minute walkthrough |
-| [Interview guide](docs/interview-guide.md) | Spoken answers with file pointers |
-| [Resume bullets](docs/resume-bullets.md) | Lines that match the code |
-| [LinkedIn post](docs/linkedin-post.md) | A short public description |
+| **Run** | Executed here on 29 November 2026: unit tests, lint, the demo script |
+| **Reproduced** | Executed here end to end with MLflow 3.18.0 and LightGBM 4.7.0 on synthetic data written in the M5 file layout. It shows what the code does, not how it would score on Walmart's data |
+| **Specified** | A Python rule in `src/shelfsense` covered by unit tests |
+| **Defined** | Bundle YAML or a workflow that, as far as the repository shows, has never run on a workspace |
+| **Not built** | Named in the brief or the repository's docs, but absent from the code |
 
-Design contracts, still in force:
-
-- [Forecasting design](docs/forecasting-design.md)
-- [Forecasting strategy](docs/forecasting-strategy.md)
-- [Leakage policy](docs/leakage-policy.md)
-- [Backtesting](docs/backtesting.md)
-- [Model governance](docs/model-governance.md)
-- [M1 data profile](docs/data-profile.md)
-
-## Case study site
-
-A dark, single-page case study for recruiters and forecasting teams lives in `site/`. It uses the same rules as the library and labels the 58-unit order as the demo fixture.
-
-```bash
-python -m http.server 8765 --directory site
-```
-
-Open `http://127.0.0.1:8765`. Vercel deploys it from the repository root: `vercel.json` copies `site/` into the static output. Deploying the `site` directory by itself also works, because `index.html` is its root.
-
-## How a week becomes an order
+## What it is
 
 ```mermaid
-flowchart TB
-  sales[Item-store daily sales]
-  features[Features stopped 28 days before the target]
-  models[LightGBM global and AutoETS local]
-  score[7-day forecast through the decision date]
-  order[Safety stock and suggested units]
-  watch[Weekly WAPE, drift, department accuracy]
-
-  sales --> features --> models --> score --> order
-  score --> watch
+flowchart LR
+  M5[M5 CSVs<br/>calendar, prices, sales] --> SL[sales_long<br/>item x store x day]
+  SL --> F[sales_features<br/>28-day sales embargo]
+  F --> B[baselines<br/>seasonal naive, 28-day mean]
+  F --> T[LightGBM global<br/>AutoETS per series]
+  T --> MX[results matrix<br/>WAPE, bias, MAE]
+  MX --> AL[alias champion<br/>or candidate]
+  SL --> W[weekly batch<br/>AutoETS, 7 days]
+  W --> RO[reorder suggestions]
+  W --> MON[weekly WAPE, drift,<br/>department accuracy]
 ```
 
-| Rule | What it requires |
-| --- | --- |
-| Leakage prevention | Sales features use `T - 28` and earlier. Rows after the decision date are dropped before the score. Person ids and end-of-build tables are denied. |
-| Backtesting strategy | Three expanding 28-day folds. Scores are WAPE, bias, and MAE, overall, by department, and by mover. |
-| Champion selection | The experiment alias `champion` requires pooled WAPE strictly below seasonal naive. `CHAMPION_APPOINTMENTS_OPEN` stays false. |
-| Monitoring strategy | Weekly WAPE, drift against earlier weeks, and department accuracy, on a week forecast before its actuals. |
-| Reorder logic | Lead time 7 days, service level 95%, safety stock `z × sigma × sqrt(L)`, whole units rounded up. |
+| Piece | Technology | Status |
+| --- | --- | --- |
+| Long sales fact | Python: wide M5 to one row per item, store, day. Calendar and weekly price joins. Trim before first sale | **Specified**, 7 tests. **Reproduced** |
+| Feature table | Python: lags 28/35/56, rolling mean and std ending 28 days before the target, price ratio, calendar, SNAP, events | **Specified**, 8 tests. **Reproduced**. A CSV, not a feature table |
+| Baselines | Seasonal naive (`lag_28`) and the 28-day moving average (`mean_28_lag28`) | **Specified**. **Reproduced** |
+| Global model | LightGBM `LGBMRegressor`, 40 trees, 11 features | **Specified**, 9 training tests. **Reproduced** |
+| Local models | Hand-written additive AutoETS (ANN, AAN, ANA, AAA), grid search, lowest AIC | **Specified**. **Reproduced**. Not StatsForecast |
+| Champion rule | Pooled WAPE strictly below seasonal naive. Ties on MAE, then absolute bias, then name | **Specified**. **Reproduced** |
+| Experiment tracking | MLflow: parent run, nested run per model, params, metrics, matrix, chart | **Reproduced** with MLflow 3.18.0 and SQLite |
+| Registry | `retail.ml.lightgbm_global`, `retail.ml.autoets_local`, aliases `champion` and `candidate` | **Reproduced** locally. The versions point at `registry.json`, not a model (F2) |
+| Weekly decision | AutoETS 7-day forecast, closed-week forecast versus actual, safety stock, whole-unit order | **Specified**, 8 tests. **Reproduced** |
+| Lakehouse contract | RetailPulse series, horizons, leakage allow-list, rolling-origin calendar, closed champion gate | **Specified**, 16 tests. No code reads RetailPulse |
+| Databricks | Bundle with one schema, `{catalog}.shelfsense`, no job | **Defined** |
+| CI/CD | GitHub Actions: pytest and ruff, then bundle deploy to `prod` from `main` | **Defined**. The test job fails as written (F9) |
 
-`z` is 1.64485. `sigma` is the sample standard deviation of daily units over the 28 days ending on the decision date. Unknown on-hand counts as zero. A series with fewer than two days in that window has no suggested order.
+## Evidence
 
-## Run it
+| Check | Result | Tag |
+| --- | --- | --- |
+| `pytest tests/unit` with the CI install (`pytest pyyaml ruff`) | **55 passed, 1 failed, 1 skipped**. The MLflow test can't import `mlflow`; the LightGBM test skips | Run |
+| `pytest tests/unit` with `lightgbm` and `mlflow` installed | **57 passed** | Run |
+| `ruff check .` (0.17.6) | Clean | Run |
+| `scripts/demo_decision.py` | Lead-time demand 49, sigma 2.0367, safety stock 8.8634, order **58**, closed-week WAPE 0 | Run |
+| End to end on 400 synthetic series × 420 days (157,773 rows) | Pooled WAPE: seasonal naive 0.4888, moving average 0.4056, **LightGBM 0.3818 (champion)**, AutoETS 0.3968 | Reproduced |
+| Weekly order on that panel | 400 orders, 12,986 units, all from **AutoETS** although LightGBM was champion (F1) | Reproduced |
+| Loading `models:/retail.ml.lightgbm_global@champion` | Fails: the version's source is `registry.json` and there's no `MLmodel` (F2) | Reproduced |
+| Reorder coverage, 12 decision dates × 400 series | 7-day demand covered **85.5%** of the time against a 95% target. 14-day demand (review plus lead time) **24.1%** (F3) | Reproduced |
+| Peak memory, 400 then 800 series | Training 489 MB then 783 MB: about 1.9 KB per extra row, **about 100 GB** extrapolated to full M5 (F4) | Reproduced, extrapolated |
+| Any Databricks run, any real M5 score | None in the repository | — |
 
-No M5 files and no warehouse are required:
+## Where the brief's technologies sit
+
+| Technology | Used? | Where |
+| --- | --- | --- |
+| Databricks | Bundle only: one schema, `engine: direct`, `dev` and `prod` | `databricks.yml`, `resources/shelfsense.schema.yml` |
+| LightGBM | Yes, one global `LGBMRegressor` | `src/shelfsense/training.py` |
+| MLflow 3 | Runs with MLflow 3.18.0 here, but `pyproject.toml` allows `mlflow>=2.12`. No `log_model`, so no MLflow 3 `LoggedModel` | `log_experiment` in `training.py` |
+| Unity Catalog | The schema, plus UC model names when `MLFLOW_REGISTRY_URI=databricks-uc`. Never exercised | `training.py`, `docs/model-governance.md` |
+| Feature tables | **No.** `retail.ml.sales_features` is a CSV with a primary key enforced in Python | `src/shelfsense/features.py` |
+| Model Registry | Local SQLite registry with aliases. Versions don't contain models | `_register_aliases` in `training.py` |
+| `applyInPandas` | **No.** Pure Python loops over series | — |
+| StatsForecast | **No.** Additive ETS written by hand | `src/shelfsense/ets.py` |
+
+The documents explain each one as built and show how it would map to the Databricks feature, marked **Not built**.
+
+## Run the local checks
 
 ```bash
-python scripts/demo_decision.py
-python -m pytest tests/unit -q
-python -m ruff check .
+uv sync                          # installs lightgbm and mlflow as well
+uv run pytest                    # 57 tests
+uv run ruff check .
+python scripts/demo_decision.py  # one order, no data files needed
 ```
 
-The demo is one item in one store, repeating a weekly pattern. It prints the 7 forecasts' demand, the safety stock, and the suggested order. The walkthrough is [docs/demo-script.md](docs/demo-script.md).
-
-When `data/m5/` holds `calendar.csv`, `sell_prices.csv`, and `sales_train_evaluation.csv`:
+With the M5 files in `data/m5/` the pipeline is four commands. See [RUNBOOK.md](RUNBOOK.md) first: at full M5 size the in-memory pipeline won't fit on a laptop (F4).
 
 ```bash
 python -m shelfsense.sales_long
@@ -83,72 +94,35 @@ python -m shelfsense.training
 python -m shelfsense.decisions
 ```
 
-Those commands write `data/out/`. The table names are `retail.ml.sales_long`, `retail.ml.sales_features`, `retail.ml.baseline_results`, `retail.ml.forecasts`, `retail.ml.forecast_vs_actual`, `retail.ml.forecast_error_by_item`, and `retail.ml.reorder_suggestions`.
+## Known gaps
 
-## What the models are
-
-The feature key is `item_id`, `store_id`, and `date`. The same item on the same date is a different series in each store. LightGBM fits one model on the embargoed features and does not receive `sales` as an input. AutoETS fits one additive model per series (ANN, AAN, ANA, AAA) and keeps the lowest AIC. Forecasts are clipped at zero. The weekly order uses AutoETS at a 7-day horizon.
-
-Seasonal naive predicts `lag_28`. The moving average predicts `mean_28_lag28`. A slow mover averages below 1 unit a day before the first fold, a medium mover from 1 up to 5, and a fast mover at 5 or above.
-
-Training logs to the MLflow experiment `shelfsense-forecasting`. Registered names are `retail.ml.lightgbm_global` and `retail.ml.autoets_local`. Set `MLFLOW_REGISTRY_URI=databricks-uc` to publish those names in Unity Catalog.
-
-## Lakehouse contract
-
-| Series | Source | Grain | Status |
-| --- | --- | --- | --- |
-| `national_daily_units` | `gold.daily_sales` | One purchase date | Ready |
-| `product_daily_units` | `gold.product_price_history` | One product and purchase date | Ready |
-| `store_daily_units` | `gold_store_day_sales` | One store and calendar day | Blocked until RetailPulse publishes it |
-
-The decision target is `units`. Contracted horizons are 7 and 28 days. The acceptance protocol is a rolling origin every 7 days, with 56 days of history before the first origin. ShelfSense does not import the `retailpulse` package. A rename of a gold table changes `src/shelfsense/contract.py` in the same review.
-
-## Repository
-
-```text
-.
-├── databricks.yml
-├── pyproject.toml
-├── scripts/demo_decision.py
-├── resources/shelfsense.schema.yml
-├── src/shelfsense
-├── tests/unit
-├── ml
-└── docs
-```
-
-| Location | Holds |
-| --- | --- |
-| `src/shelfsense` | Contract, long sales, features, training, and the weekly decision batch |
-| `tests/unit` | Pytest for those rules, with no warehouse |
-| `resources` | Bundle definition for the `shelfsense` schema |
-| `docs` | Portfolio, design, leakage, backtest, and registry rules |
-| `ml` | Reserved for run reports. Fitted binaries are gitignored |
-
-## Prerequisites
-
-- Python 3.12 and [uv](https://docs.astral.sh/uv/), for a full install
-- The RetailPulse bundle on the same workspace, when you deploy the schema
-- Databricks CLI 0.283.0 or newer, for that deploy
-
-## Configure and deploy
-
-```bash
-databricks bundle validate --target dev --var="workspace_host=https://dbc-xxxxxxxx-xxxx.cloud.databricks.com"
-databricks bundle deploy --target dev
-```
-
-| Target | Schema | What it deploys |
+| ID | Severity | Gap |
 | --- | --- | --- |
-| `dev` (default) | `shelfsense` | The empty schema |
-| `prod` | `shelfsense` | The same schema |
+| F1 | High | The weekly order always uses AutoETS. The champion is never consulted, and LightGBM can't score future dates because feature rows exist only where sales exist |
+| F2 | High | Registered versions point at `registry.json`. Nothing loads, no signature exists, and Unity Catalog requires one for new versions |
+| F3 | High | Safety stock uses the spread of demand rather than forecast error and covers the lead time only. On synthetic data it covered 85.5% of 7-day demand against 95% |
+| F4 | High | Single-process Python with every row in memory: about 100 GB extrapolated for full M5. The reorder step is quadratic: about 58 hours extrapolated. No Spark |
+| F5 | High | No real M5 score and no Databricks run exist |
 
-`dev` and `prod` share the schema name. Destroying either target drops `shelfsense` and leaves RetailPulse `gold` in place.
+All 21 findings are in [PROJECT_COMPLETION.md](PROJECT_COMPLETION.md).
 
-GitHub Actions runs the unit tests and lint on pull requests and on `main`. A push to `main` deploys `--target prod` when `DATABRICKS_HOST` and `DATABRICKS_TOKEN` are set.
+## Documentation map
 
-```bash
-uv sync
-uv run pytest
-uv run ruff check .
-```
+| Document | Read it for |
+| --- | --- |
+| [PROJECT_OVERVIEW](PROJECT_OVERVIEW.md) | Problem, scope, milestones, the brief against the code |
+| [FORECASTING_STRATEGY](FORECASTING_STRATEGY.md) | Decision, grain, horizons, model families, scale |
+| [LEAKAGE_POLICY](LEAKAGE_POLICY.md) | Embargo, decision-date cutoff, denied sources, residual leaks |
+| [FEATURE_ENGINEERING](FEATURE_ENGINEERING.md) | Every feature, how it's computed, the feature-table mapping |
+| [BACKTESTING](BACKTESTING.md) | Folds, metrics, segments, the untested 7-day horizon |
+| [MODEL_COMPARISON](MODEL_COMPARISON.md) | LightGBM, AutoETS, baselines, champion rule, results |
+| [MLFLOW_GUIDE](MLFLOW_GUIDE.md) | What's tracked, what MLflow 3 would add |
+| [MODEL_REGISTRY](MODEL_REGISTRY.md) | Aliases, the two champion gates, Unity Catalog |
+| [MONITORING](MONITORING.md) | Weekly WAPE, drift, department accuracy, what to add |
+| [REORDER_ENGINE](REORDER_ENGINE.md) | Safety stock, the order, measured coverage, fixes |
+| [RUNBOOK](RUNBOOK.md) | Install, run, deploy, failure playbooks |
+| [INTERVIEW_GUIDE](INTERVIEW_GUIDE.md) | 325 questions in 7 topics |
+| [PORTFOLIO_SUMMARY](PORTFOLIO_SUMMARY.md) | One-page summary |
+| [PROJECT_COMPLETION](PROJECT_COMPLETION.md) | Verification, findings, readiness |
+
+The repository's own design notes are in [docs/](docs/architecture.md). The [ML card](docs/ml-card.md) is candid about several of these gaps, and these documents cite it rather than repeat it.
