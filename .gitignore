@@ -1,0 +1,17 @@
+.databricks/
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+ml/models/*.pkl
+ml/models/*.joblib
+ml/experiments/**
+!ml/experiments/README.md
+data/m5/**
+data/out/**
+mlruns/

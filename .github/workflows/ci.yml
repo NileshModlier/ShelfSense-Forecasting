@@ -1,0 +1,48 @@
+name: ShelfSense
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install test dependencies
+        run: pip install pytest pyyaml ruff
+      - name: Run unit tests
+        run: python -m pytest tests/unit -q
+      - name: Lint
+        run: ruff check .
+
+  deploy:
+    needs: test
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: shelfsense-prod
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: databricks/setup-cli@main
+      - name: Deploy the shelfsense schema
+        env:
+          DATABRICKS_HOST: ${{ vars.DATABRICKS_HOST }}
+          DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN }}
+        run: |
+          if [ -z "$DATABRICKS_HOST" ] || [ -z "$DATABRICKS_TOKEN" ]; then
+            echo "Skipping deploy. Set the DATABRICKS_HOST variable and the DATABRICKS_TOKEN secret."
+            echo "Use the same Free Edition workspace as RetailPulse."
+            exit 0
+          fi
+          databricks bundle validate --target prod --var="workspace_host=${DATABRICKS_HOST}"
+          databricks bundle deploy --target prod --var="workspace_host=${DATABRICKS_HOST}"

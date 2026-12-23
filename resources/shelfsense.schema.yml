@@ -1,0 +1,16 @@
+# Unity Catalog schema for future ShelfSense forecast tables.
+# RetailPulse already publishes gold, silver, and governance in this catalog.
+# No forecast table, feature table, job, or served model is created here.
+
+resources:
+  schemas:
+    shelfsense:
+      name: shelfsense
+      catalog_name: ${var.catalog}
+      comment: >
+        ShelfSense forecast outputs. Empty during platform setup. Demand
+        facts stay in the RetailPulse gold schema.
+      properties:
+        project: shelfsense
+        purpose: forecasting
+        phase: foundation

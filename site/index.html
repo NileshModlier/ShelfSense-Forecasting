@@ -1,0 +1,567 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ShelfSense Forecasting — ML Engineering Case Study</title>
+  <meta name="description" content="ShelfSense turns Walmart M5 item-store sales into a leak-free forecast and a 7-day reorder. Case study for ML engineering, forecasting, and retail analytics teams.">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect rx='8' width='32' height='32' fill='%23ff6a2c'/%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Outfit:wght@380;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip" href="#problem">Skip to the case</a>
+  <header class="top">
+    <a class="brand" href="#top"><span class="mark" aria-hidden="true"></span> ShelfSense</a>
+    <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav">Menu</button>
+    <nav id="site-nav" class="site-nav" aria-label="Case study">
+      <a href="#problem">Problem</a>
+      <a href="#architecture">Architecture</a>
+      <a href="#m5">M5</a>
+      <a href="#features">Features</a>
+      <a href="#leakage">Leakage</a>
+      <a href="#backtest">Backtest</a>
+      <a href="#models">Models</a>
+      <a href="#mlflow">MLflow</a>
+      <a href="#champion">Champion</a>
+      <a href="#monitoring">Monitor</a>
+      <a href="#reorder">Reorder</a>
+      <a href="#interview">Interview</a>
+    </nav>
+  </header>
+
+  <main id="top">
+    <div class="hero">
+      <div class="wrap hero-grid">
+        <div>
+          <p class="kicker">
+            <span>ML engineering case study</span>
+            <span>Databricks</span>
+            <span>Retail forecasting</span>
+          </p>
+          <h1>Forecast the week. <em>Order the units.</em></h1>
+          <p class="lede">ShelfSense converts item-store demand into a 7-day forecast and a replenishment quantity. Sales features stop 28 days before the target. A model wears the experiment champion alias only when its pooled WAPE beats a seasonal naive. The manual promotion gate stays closed.</p>
+          <div class="cta-row">
+            <a class="btn btn-primary" href="#architecture">See the architecture</a>
+            <a class="btn btn-ghost" href="#reorder">Open the reorder</a>
+          </div>
+        </div>
+        <aside class="decision-card glass" aria-label="Demo fixture decision">
+          <header>
+            <span>CA_1 · FOODS_1_001</span>
+            <span>Fixture, not the full extract</span>
+          </header>
+          <strong>58</strong>
+          <p>Suggested units. Lead-time demand 49.0000 plus safety stock 8.8634, on-hand treated as zero, rounded up.</p>
+          <div class="stat-row">
+            <div><b>7 days</b><span>Lead time</span></div>
+            <div><b>95%</b><span>Service level</span></div>
+            <div><b>0.0000</b><span>Closed-week WAPE</span></div>
+          </div>
+        </aside>
+      </div>
+      <div class="wrap metrics">
+        <article class="glass"><b>28 days</b><span>Sales embargo</span></article>
+        <article class="glass"><b>3 × 28</b><span>Expanding folds</span></article>
+        <article class="glass"><b>z = 1.64485</b><span>One-sided 95%</span></article>
+        <article class="glass"><b>2 models</b><span>Global tree, local ETS</span></article>
+        <article class="glass"><b>Gate closed</b><span>Manual champion</span></article>
+      </div>
+    </div>
+
+    <section id="problem">
+      <div class="wrap">
+        <p class="section-kicker">01 — Business problem</p>
+        <h2>A store needs units, on a clock.</h2>
+        <p class="prose">The replenishment question is how many units of an item to bring into a store before the next receipt. Lead time is 7 days. The service target is 95%. Revenue is the wrong objective: a price change moves revenue while the shelf still needs the same count. ShelfSense forecasts units, then adds a safety buffer and subtracts what is already on hand.</p>
+        <div class="grid-3">
+          <article class="card glass">
+            <h3>Stockout</h3>
+            <p>A low forecast misses the service level. Bias is predicted minus actual, so a short forecast shows up negative.</p>
+          </article>
+          <article class="card glass">
+            <h3>Overstock</h3>
+            <p>A high forecast ties up the shelf. WAPE weights that miss by how many units actually sold.</p>
+          </article>
+          <article class="card glass">
+            <h3>A pretty backtest</h3>
+            <p>A model that sees the week it is graded will look accurate in a demo and fail on Monday. The pipeline refuses that peek.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="architecture">
+      <div class="wrap">
+        <p class="section-kicker">02 — Forecasting architecture</p>
+        <h2>RetailPulse keeps the facts. ShelfSense keeps the decision.</h2>
+        <p class="prose">Both projects share one Databricks Free Edition workspace. RetailPulse publishes gold. ShelfSense does not import that package and does not write back into gold. The bundle deploys the empty Unity Catalog schema <span class="mono">shelfsense</span>. The decision tables are written locally under names reserved for <span class="mono">retail.ml</span>.</p>
+        <div class="flow">
+          <article class="glass"><em>01</em><h3>sales_long</h3><p>One row per item, store, and day. Launch days stay. Earlier zeros go.</p></article>
+          <article class="glass"><em>02</em><h3>sales_features</h3><p>Lags and rolling stats end 28 days before the target date.</p></article>
+          <article class="glass"><em>03</em><h3>Train and register</h3><p>LightGBM and AutoETS, three folds, MLflow, alias.</p></article>
+          <article class="glass"><em>04</em><h3>Weekly order</h3><p>Seven-day AutoETS score, safety stock, monitor.</p></article>
+        </div>
+        <div class="grid-2">
+          <article class="card glass">
+            <h3>Ready on the lakehouse</h3>
+            <p><span class="mono">national_daily_units</span> from <span class="mono">gold.daily_sales</span>. <span class="mono">product_daily_units</span> from <span class="mono">gold.product_price_history</span>. Horizons 7 and 28. Origin every 7 days after 56 days of history.</p>
+          </article>
+          <article class="card glass">
+            <h3>Blocked on purpose</h3>
+            <p><span class="mono">store_daily_units</span> waits for <span class="mono">gold_store_day_sales</span>. A seller id is not a store. Person ids and ZIP prefixes stay out of the feature list.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="m5">
+      <div class="wrap">
+        <p class="section-kicker">03 — M5 dataset</p>
+        <h2>Walmart M5, at item-store-day grain.</h2>
+        <p class="prose">M1 unpivots the evaluation sales file, joins the calendar on day id, joins weekly price on store, item, and Walmart week, and trims each series at its first positive sale. Later zeros stay. A series that never sells is dropped. The three source files are gitignored. Unit tests lock the same grain on a fixture.</p>
+        <div class="grid-4">
+          <article class="card glass"><h3>3,049</h3><p>Items in the published layout.</p></article>
+          <article class="card glass"><h3>10</h3><p>Stores. The key includes store because item plus date is not unique.</p></article>
+          <article class="card glass"><h3>30,490</h3><p>Item-store series, days d_1 through d_1941.</p></article>
+          <article class="card glass"><h3>d_1969</h3><p>Calendar continues past the sales file for the horizon. Those days are not sales rows.</p></article>
+        </div>
+      </div>
+    </section>
+
+    <section id="features">
+      <div class="wrap">
+        <p class="section-kicker">04 — Feature engineering</p>
+        <h2>The feature table is the contract.</h2>
+        <p class="prose">Primary key is item, store, and date. Rolling windows follow the calendar, so a missing day still points at date T minus 28, not at the previous row. Sample standard deviation uses a divisor of n − 1. <span class="mono">price_vs_4wk</span> is the price on T divided by the mean price on those same 28 cutoff days, minus one.</p>
+        <div class="schema" aria-label="Feature table diagram">
+          <div class="schema-row glass">
+            <b>Primary key</b>
+            <span class="chip key">item_id</span>
+            <span class="chip key">store_id</span>
+            <span class="chip key">date</span>
+          </div>
+          <div class="schema-row glass">
+            <b>Label</b>
+            <span class="chip label">sales</span>
+            <span class="fine">Held out of the LightGBM input list.</span>
+          </div>
+          <div class="schema-row glass">
+            <b>Through T−28</b>
+            <span class="chip lag">lag_28</span>
+            <span class="chip lag">lag_35</span>
+            <span class="chip lag">lag_56</span>
+            <span class="chip lag">mean_7_lag28</span>
+            <span class="chip lag">mean_28_lag28</span>
+            <span class="chip lag">std_28_lag28</span>
+          </div>
+          <div class="schema-row glass">
+            <b>Known on T</b>
+            <span class="chip now">price_vs_4wk</span>
+            <span class="chip now">sell_price</span>
+            <span class="chip now">day_of_week</span>
+            <span class="chip now">snap</span>
+            <span class="chip now">event_flags</span>
+          </div>
+        </div>
+        <p class="fine">Event flags are a bitmask: Cultural 1, National 2, Religious 4, Sporting 8. An unknown event type fails the build. SNAP is the flag for the series state.</p>
+      </div>
+    </section>
+
+    <section id="leakage">
+      <div class="wrap">
+        <p class="section-kicker">05 — Leakage prevention</p>
+        <h2>A feature is known at decision time, or it is not a feature.</h2>
+        <div class="band glass" id="horizon">
+          <input id="mode-lead" type="radio" name="horizon" checked>
+          <input id="mode-backtest" type="radio" name="horizon">
+          <div class="switch" role="radiogroup" aria-label="Forecast horizon">
+            <label for="mode-lead">7-day lead time</label>
+            <label for="mode-backtest">28-day backtest</label>
+          </div>
+          <div class="horizon">
+            <div class="ruler" role="img" aria-label="Timeline from 28 days before the decision to 28 days after it">
+              <div class="zone zone-embargo"><span>Sales features end at T−28</span></div>
+              <div class="marker"><span>Decision D</span></div>
+              <div class="zone zone-lead"><span>D+1…D+7</span></div>
+              <div class="zone zone-rest"><span>D+8…D+28</span></div>
+            </div>
+            <div class="legend">
+              <span><i style="background:#c4b5fd"></i>Embargoed history</span>
+              <span><i style="background:#f6f3ee"></i>Decision date</span>
+              <span><i style="background:#ff6a2c"></i>Lead time, the order</span>
+              <span><i style="background:#8b6cff"></i>Rest of the 28-day horizon</span>
+            </div>
+          </div>
+          <div class="horizon-copy">
+            <p class="lead-copy">The weekly score drops every row after D before AutoETS sees the history. The forward window is the next seven days.</p>
+            <p class="back-copy">Training folds score 28 days. The newest sales a feature inside a fold may use is the day before that fold starts.</p>
+          </div>
+        </div>
+        <div class="deny">
+          <article class="card glass">
+            <h3>Allowed</h3>
+            <ul>
+              <li><span class="mono">gold.daily_sales</span> on <span class="mono">sale_date</span></li>
+              <li><span class="mono">gold.product_price_history</span> on <span class="mono">sale_date</span></li>
+              <li><span class="mono">gold.review_trend</span> on <span class="mono">review_date</span></li>
+              <li>Calendar, SNAP, and events on the target day</li>
+            </ul>
+          </article>
+          <article class="card glass">
+            <h3>Denied</h3>
+            <ul>
+              <li><span class="mono">gold.customer_rfm</span> — recency and NTILE use the end of the rebuild</li>
+              <li><span class="mono">gold.seller_delivery</span> — no as-of date</li>
+              <li>Person id, unique id, ZIP prefix</li>
+              <li>Random splits and a single holdout as the acceptance test</li>
+            </ul>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="backtest">
+      <div class="wrap">
+        <p class="section-kicker">06 — Backtesting</p>
+        <h2>Three expanding folds. One scoreboard.</h2>
+        <p class="prose">The M5 path cuts three contiguous 28-day windows that end on the last date in the feature table. Fold 1 is the earliest. Each model trains on rows dated before the fold and scores the fold. The lakehouse contract is a second calendar: an origin every 7 days, with horizons of 7 and 28, after 56 days of history. Both calendars use MAE, bias, and WAPE. MAPE is not a contracted score, because item-days are often zero.</p>
+        <div class="folds" aria-label="Backtesting timeline">
+          <article class="fold glass">
+            <div><h3>Fold 1</h3><p class="fine">Shortest train</p></div>
+            <div>
+              <div class="track" aria-hidden="true"><span class="train" style="width:38%"></span><span class="test" style="width:22%"></span></div>
+              <p class="fine">Test is the earliest 28 days. Train is every row before that window.</p>
+            </div>
+          </article>
+          <article class="fold glass">
+            <div><h3>Fold 2</h3><p class="fine">Train grows</p></div>
+            <div>
+              <div class="track" aria-hidden="true"><span class="train" style="width:58%"></span><span class="test" style="width:22%"></span></div>
+              <p class="fine">The previous test window joins the history. The new test does not overlap it.</p>
+            </div>
+          </article>
+          <article class="fold glass">
+            <div><h3>Fold 3</h3><p class="fine">Ends on the last date</p></div>
+            <div>
+              <div class="track" aria-hidden="true"><span class="train" style="width:76%"></span><span class="test" style="width:22%"></span></div>
+              <p class="fine">Pooled row <span class="mono">all</span> is the champion comparison.</p>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="baselines">
+      <div class="wrap">
+        <p class="section-kicker">07 — Baseline models</p>
+        <h2>The bar is a feature, so it obeys the embargo.</h2>
+        <div class="grid-2">
+          <article class="card glass">
+            <h3>Seasonal naive</h3>
+            <p><span class="mono">lag_28</span>. On the M5 panel the season that matches the embargo is 28 days. On the lakehouse calendar the reference is the value from seven days earlier, or zero when that lag is missing.</p>
+          </article>
+          <article class="card glass">
+            <h3>28-day moving average</h3>
+            <p><span class="mono">mean_28_lag28</span>. The mean of the 28 days that end on the cutoff. Results land in <span class="mono">retail.ml.baseline_results</span>.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="models">
+      <div class="wrap">
+        <p class="section-kicker">08 — LightGBM and AutoETS</p>
+        <h2>One global model. One model per series.</h2>
+        <div class="grid-2">
+          <article class="card glass" id="lightgbm">
+            <h3>LightGBM global</h3>
+            <p>A single <span class="mono">LGBMRegressor</span> sees every item-store row. Inputs are the feature columns. <span class="mono">sales</span> is the label. Nulls become NaN. Predictions clip at zero.</p>
+            <p class="formula">n_estimators 40 · num_leaves 7 · min_child_samples 1 · random_state 7</p>
+          </article>
+          <article class="card glass" id="autoets">
+            <h3>AutoETS local</h3>
+            <p>One additive model per item and store. The search keeps the lowest AIC among ANN, AAN, ANA, and AAA. Season length is 7 once history covers 14 days. Multiplicative errors are omitted because daily demand contains zeros. The weekly order uses this model at horizon 7, fit on history through the decision date.</p>
+            <p class="formula">alphas 0.2–0.8 · betas 0.1, 0.3 · gammas 0.1, 0.3</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="mlflow">
+      <div class="wrap">
+        <p class="section-kicker">09 — MLflow · 10 — Model registry</p>
+        <h2>The run records the matrix. The registry records the alias.</h2>
+        <p class="prose">Experiment name <span class="mono">shelfsense-forecasting</span>. Local tracking is SQLite, because the current MLflow file store is refused. Set <span class="mono">MLFLOW_REGISTRY_URI=databricks-uc</span> to publish the Unity Catalog names. This explorer shows the contract of a run. It does not invent a WAPE for all 30,490 series.</p>
+        <div class="explorer glass">
+          <input id="run-lgb" type="radio" name="run" checked>
+          <input id="run-ets" type="radio" name="run">
+          <input id="run-naive" type="radio" name="run">
+          <input id="tab-params" type="radio" name="tab" checked>
+          <input id="tab-metrics" type="radio" name="tab">
+          <input id="tab-artifacts" type="radio" name="tab">
+          <div class="runs">
+            <p class="fine">Runs</p>
+            <label for="run-lgb">lightgbm_global</label>
+            <label for="run-ets">autoets_local</label>
+            <label for="run-naive">seasonal_naive</label>
+          </div>
+          <div class="exp-main">
+            <div class="tabs">
+              <label for="tab-params">Parameters</label>
+              <label for="tab-metrics">Metrics</label>
+              <label for="tab-artifacts">Artifacts</label>
+            </div>
+            <div class="pane params">
+              <div class="model lgb">
+                <table>
+                  <tr><th>Parameter</th><th>Value</th></tr>
+                  <tr><td>model</td><td class="mono">lightgbm_global</td></tr>
+                  <tr><td>n_estimators</td><td class="mono">40</td></tr>
+                  <tr><td>num_leaves</td><td class="mono">7</td></tr>
+                  <tr><td>min_child_samples</td><td class="mono">1</td></tr>
+                  <tr><td>features</td><td class="mono">M2 columns except sales</td></tr>
+                  <tr><td>registry</td><td class="mono">retail.ml.lightgbm_global</td></tr>
+                </table>
+              </div>
+              <div class="model ets">
+                <table>
+                  <tr><th>Parameter</th><th>Value</th></tr>
+                  <tr><td>model</td><td class="mono">autoets_local</td></tr>
+                  <tr><td>family</td><td class="mono">ANN, AAN, ANA, AAA</td></tr>
+                  <tr><td>selection</td><td class="mono">lowest AIC, then spec rank</td></tr>
+                  <tr><td>season</td><td class="mono">7 when history ≥ 14</td></tr>
+                  <tr><td>weekly horizon</td><td class="mono">7</td></tr>
+                  <tr><td>registry</td><td class="mono">retail.ml.autoets_local</td></tr>
+                </table>
+              </div>
+              <div class="model naive">
+                <table>
+                  <tr><th>Parameter</th><th>Value</th></tr>
+                  <tr><td>model</td><td class="mono">seasonal_naive</td></tr>
+                  <tr><td>prediction</td><td class="mono">lag_28</td></tr>
+                  <tr><td>fit</td><td class="mono">none</td></tr>
+                  <tr><td>role</td><td class="mono">champion bar</td></tr>
+                </table>
+              </div>
+            </div>
+            <div class="pane metrics-pane">
+              <table>
+                <thead>
+                  <tr><th>model</th><th>fold</th><th>segment</th><th>wape</th><th>bias</th><th>mae</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td class="mono">trained or naive</td><td class="mono">1, 2, 3, all</td><td class="mono">overall</td><td>logged</td><td>logged</td><td>logged</td></tr>
+                  <tr><td class="mono">same run</td><td class="mono">all</td><td class="mono">department</td><td>logged</td><td>logged</td><td>logged</td></tr>
+                  <tr><td class="mono">same run</td><td class="mono">all</td><td class="mono">slow / medium / fast</td><td>logged</td><td>logged</td><td>logged</td></tr>
+                </tbody>
+              </table>
+              <p class="fine">Slow is mean daily units below 1 before fold 1. Medium is from 1 up to 5. Fast is 5 or above. Empty actuals leave WAPE absent rather than zero.</p>
+            </div>
+            <div class="pane artifacts">
+              <table>
+                <tr><th>Path</th><th>What it holds</th></tr>
+                <tr><td class="mono">results_matrix.csv</td><td>Long matrix of fold, segment, and scores</td></tr>
+                <tr><td class="mono">charts/wape_by_model.svg</td><td>Pooled WAPE by model</td></tr>
+                <tr><td class="mono">registry.json</td><td>Alias assignment for the two trained models</td></tr>
+                <tr><td class="mono">models/model.json</td><td>Nested run payload</td></tr>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="champion">
+      <div class="wrap">
+        <p class="section-kicker">11 — Champion model</p>
+        <h2>Two appointments. Only one can close itself.</h2>
+        <div class="workflow" aria-label="Champion selection workflow">
+          <article class="glass"><span class="step">1</span><h3>Fit both</h3><p>LightGBM and AutoETS on the same three folds.</p></article>
+          <article class="glass"><span class="step">2</span><h3>Pool WAPE</h3><p>Read the overall row whose fold id is <span class="mono">all</span>.</p></article>
+          <article class="glass"><span class="step">3</span><h3>Beat lag_28</h3><p>Eligible only when pooled WAPE is strictly lower than seasonal naive.</p></article>
+          <article class="glass"><span class="step">4</span><h3>Break ties</h3><p>Lower MAE, then smaller absolute bias, then the model name.</p></article>
+          <article class="glass"><span class="step">5</span><h3>Write aliases</h3><p>Winner: <span class="mono">champion</span>. The other trained model: <span class="mono">candidate</span>. No winner: both stay candidates.</p></article>
+        </div>
+        <div class="gate glass">
+          <div>
+            <h3>Manual gate</h3>
+            <p class="fine"><span class="mono">CHAMPION_APPOINTMENTS_OPEN</span> is false. <span class="mono">champion_blockers</span> refuses a lakehouse promotion. A unit test fails if a clean candidate becomes a champion while the flag is false.</p>
+          </div>
+          <span class="closed">Closed</span>
+        </div>
+      </div>
+    </section>
+
+    <section id="monitoring">
+      <div class="wrap">
+        <p class="section-kicker">12 — Forecast monitoring</p>
+        <h2>Watch the week that was forecast before its actuals.</h2>
+        <p class="prose">The closed week is scored as of D−7 for dates D−6 through D. A spike on the decision date can change the forward week. It cannot change the forecast that is compared with that date. Error is forecast minus actual.</p>
+        <div class="grid-3">
+          <article class="card glass">
+            <h3>Weekly WAPE</h3>
+            <p>Realized days grouped by the Monday that starts the week.</p>
+          </article>
+          <article class="card glass">
+            <h3>Forecast drift</h3>
+            <p>Latest weekly WAPE minus the mean of the earlier weeks. Positive means the latest week got worse. Drift waits for two weeks.</p>
+          </article>
+          <article class="card glass">
+            <h3>Department accuracy</h3>
+            <p>WAPE by <span class="mono">dept_id</span>, or by the category and department prefix of the item id.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="reorder">
+      <div class="wrap">
+        <p class="section-kicker">13 — Reorder decisions</p>
+        <h2>Safety stock, then a whole-unit order.</h2>
+        <p class="prose">Sigma is the sample standard deviation of daily units over the 28 days ending on the decision date. Fewer than two observations leaves the order unset. Unknown on-hand counts as zero, which raises the suggestion until a live inventory feed is passed in.</p>
+        <div class="dash">
+          <article class="glass" style="padding:18px">
+            <header class="fine">Forward week on the demo fixture · Saturday 2011-03-26 through Friday</header>
+            <div class="bars" aria-hidden="true">
+              <div><i style="height:64px"></i>Sat 4</div>
+              <div><i style="height:80px"></i>Sun 5</div>
+              <div><i style="height:96px"></i>Mon 6</div>
+              <div><i style="height:112px"></i>Tue 7</div>
+              <div><i style="height:128px"></i>Wed 8</div>
+              <div><i style="height:144px"></i>Thu 9</div>
+              <div><i style="height:156px"></i>Fri 10</div>
+            </div>
+            <p class="formula">1.64485 × 2.0367 × √7 = 8.8634 safety stock<br>49.0000 + 8.8634 − 0 on hand → ceiling → 58</p>
+          </article>
+          <aside class="order-panel glass">
+            <div>
+              <p class="fine">Suggested order</p>
+              <b>58</b>
+              <p>Units for FOODS_1_001 at CA_1. Service level 95%. Model <span class="mono">autoets_local</span>.</p>
+            </div>
+            <p class="fine">Closed-week item WAPE 0.0000. Drift 0.0000. The series repeats 4 through 10, and AutoETS kept that week.</p>
+          </aside>
+        </div>
+        <ol class="steps">
+          <li class="glass"><i>1</i><span>Forecast D+1 through D+7. Clip each day at zero.</span></li>
+          <li class="glass"><i>2</i><span>Sum the seven forecasts. That is lead-time demand.</span></li>
+          <li class="glass"><i>3</i><span>Safety stock = 1.64485 × sigma × √7, quantized to four decimal places, half up.</span></li>
+          <li class="glass"><i>4</i><span>Order-up-to = lead-time demand + safety stock.</span></li>
+          <li class="glass"><i>5</i><span>Suggested units = ceiling of order-up-to minus on-hand. A covered shelf orders zero.</span></li>
+          <li class="glass"><i>6</i><span>Sort by store, then by suggested units descending, so the largest gap is first.</span></li>
+        </ol>
+        <p class="fine">Tables: <span class="mono">retail.ml.forecasts</span>, <span class="mono">forecast_vs_actual</span>, <span class="mono">forecast_error_by_item</span>, <span class="mono">reorder_suggestions</span>. The monitor is written beside them.</p>
+      </div>
+    </section>
+
+    <section id="metrics">
+      <div class="wrap">
+        <p class="section-kicker">14 — Accuracy metrics</p>
+        <h2>WAPE carries the decision. Bias tells the direction.</h2>
+        <div class="grid-3">
+          <article class="card glass">
+            <h3>WAPE</h3>
+            <p class="formula">Σ |ŷ − y| / Σ y</p>
+            <p>Absent when actuals sum to zero. Quantized to 0.0001, half up.</p>
+          </article>
+          <article class="card glass">
+            <h3>Bias</h3>
+            <p class="formula">mean(ŷ − y)</p>
+            <p>Positive means the forecast was high.</p>
+          </article>
+          <article class="card glass">
+            <h3>MAE</h3>
+            <p class="formula">mean(|ŷ − y|)</p>
+            <p>Reported beside WAPE on every fold and segment. A missing prediction fails the run.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="interview">
+      <div class="wrap">
+        <p class="section-kicker">15 — Interview readiness</p>
+        <h2>Answers a hiring manager can check in the repo.</h2>
+        <div class="grid-2" style="align-items:start">
+          <div>
+            <details class="glass" open>
+              <summary>Why units, not revenue?</summary>
+              <p>Replenishment buys units. RetailPulse already defines revenue with freight excluded. A price change would flatter a revenue score while the order quantity stayed the same.</p>
+            </details>
+            <details class="glass">
+              <summary>What is the model forbidden to see?</summary>
+              <p>Sales after T−28 for every sales feature. Rows after the decision date for the weekly score. The actuals of the closed week, because that week is fit as of D−7. RFM ranks, undated seller tables, and person identifiers.</p>
+            </details>
+            <details class="glass">
+              <summary>When is there a champion?</summary>
+              <p>When pooled WAPE on the three folds is strictly below <span class="mono">lag_28</span>. Otherwise both trained models stay candidates. The manual flag in <span class="mono">shelfsense.governance</span> is a separate, closed gate.</p>
+            </details>
+            <details class="glass">
+              <summary>Why additive ETS?</summary>
+              <p>Daily demand contains zeros. Multiplicative errors break on those zeros. The local model searches a coarse additive grid and keeps the lowest AIC.</p>
+            </details>
+          </div>
+          <div>
+            <details class="glass">
+              <summary>Why WAPE instead of MAPE?</summary>
+              <p>MAPE divides by each day's actual. Many item-days sell nothing. WAPE divides total absolute error by total units, so a fast seller counts more, and an all-zero window is recorded as absent.</p>
+            </details>
+            <details class="glass">
+              <summary>Walk the reorder.</summary>
+              <p>Sum seven clipped forecasts. Estimate sigma on the last 28 daily sales. Add z × sigma × √7. Subtract on-hand. Round the positive gap up. One observation leaves the order unset.</p>
+            </details>
+            <details class="glass">
+              <summary>What is unfinished?</summary>
+              <p>The bundle deploys a schema and no job. The full M5 extract is not in git, so this site states no full-catalog WAPE. On-hand defaults to zero. The weekly path refits AutoETS rather than loading a registered binary. The store series on gold waits for a published store-day table.</p>
+            </details>
+            <details class="glass">
+              <summary>What would you ship next?</summary>
+              <p>A warehouse check that product units sum to national units. A weekly job that loads the registered model and stamps the git SHA and the gold table version. An on-hand feed. The manual gate opens only with an approver, a backtest, and a leakage attestation for one series and one horizon.</p>
+            </details>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="lessons">
+      <div class="wrap">
+        <p class="section-kicker">16 — Lessons learned</p>
+        <h2>The constraints shaped the design.</h2>
+        <div class="grid-3">
+          <article class="card glass"><h3>Item and date are not a key</h3><p>Ten stores share an item. The feature primary key includes <span class="mono">store_id</span>.</p></article>
+          <article class="card glass"><h3>The file store was refused</h3><p>Current MLflow rejects a filesystem tracking backend. Local runs use SQLite. Unity Catalog is opt-in.</p></article>
+          <article class="card glass"><h3>Two champions would be a lie</h3><p>An experiment alias and a human promotion are different decisions. The tests keep the flag false.</p></article>
+          <article class="card glass"><h3>Zeros choose the model family</h3><p>Additive ETS is the local family because a multiplicative model cannot sit on a zero demand day.</p></article>
+          <article class="card glass"><h3>Sigma needs two days</h3><p>A one-point window has no sample standard deviation, so the store gets no invented order.</p></article>
+          <article class="card glass"><h3>Publish the limit</h3><p>Fixture WAPE is evidence about the code. It is not a claim about all 30,490 series.</p></article>
+        </div>
+      </div>
+    </section>
+
+    <section id="roadmap">
+      <div class="wrap">
+        <p class="section-kicker">17 — Roadmap</p>
+        <h2>What a production week still needs.</h2>
+        <ol class="roadmap">
+          <li><i></i><div><h3>Reconcile the lakehouse</h3><p>Confirm that product units sum to national units on each sale date, on the warehouse.</p></div></li>
+          <li><i></i><div><h3>Score from the registry</h3><p>Load the alias that won the backtest, and stamp the git SHA beside the RetailPulse table version.</p></div></li>
+          <li><i></i><div><h3>Pass on-hand</h3><p>Stop treating an unknown shelf as empty once inventory is a point-in-time feed.</p></div></li>
+          <li><i></i><div><h3>Open one gate, with a person</h3><p>Appoint a lakehouse champion only after the backtest, the leakage attestation, and an approver exist for that series and horizon.</p></div></li>
+          <li><i></i><div><h3>Wait for the store fact</h3><p>Add <span class="mono">store_daily_units</span> when RetailPulse publishes <span class="mono">gold_store_day_sales</span>.</p></div></li>
+        </ol>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap">
+      <span>ShelfSense Forecasting · case study</span>
+      <span>Schema shelfsense · tables named retail.ml · manual champion gate closed</span>
+    </div>
+  </footer>
+  <script src="main.js"></script>
+</body>
+</html>
